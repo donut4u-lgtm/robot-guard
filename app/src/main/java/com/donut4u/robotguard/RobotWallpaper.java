@@ -1,10 +1,14 @@
 package com.donut4u.robotguard;
 
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.os.Handler;
 import android.os.Looper;
@@ -12,6 +16,7 @@ import android.os.SystemClock;
 import android.service.wallpaper.WallpaperService;
 import android.view.SurfaceHolder;
 
+import java.io.File;
 import java.util.Random;
 
 public class RobotWallpaper extends WallpaperService {
@@ -37,6 +42,8 @@ public class RobotWallpaper extends WallpaperService {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Runnable frame = this::draw;
         private boolean visible;
+        private Bitmap photo;
+        private long photoTime;
 
         @Override
         public void onVisibilityChanged(boolean v) {
@@ -211,6 +218,69 @@ public class RobotWallpaper extends WallpaperService {
             }
         }
 
+        // Loads the chosen photo again only when it changes
+        private Bitmap myPhoto() {
+            File file = new File(getFilesDir(), "photo.jpg");
+            if (file.lastModified() != photoTime) {
+                photoTime = file.lastModified();
+                photo = BitmapFactory.decodeFile(file.getPath());
+            }
+            return photo;
+        }
+
+        private void ring(Canvas c, float x, float y, float radius, float thick, String color) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(thick);
+            paint.setColor(Color.parseColor(color));
+            c.drawCircle(x, y, radius, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
+
+        private void robotEye(Canvas c, float x, float y, float r, long now) {
+            glow(c, x, y, r * 2, "#AA35E6FF");
+            dot(c, x, y, r, "#0E1530", 230);
+            ring(c, x, y, r, r * 0.18f, "#C7D2F0");
+            ring(c, x, y, r * 0.65f, r * 0.12f, "#35E6FF");
+            dot(c, x, y, r * (0.28f + 0.08f * (float) Math.sin(now / 250.0)), "#35E6FF", 255);
+            dot(c, x - r * 0.1f, y - r * 0.1f, r * 0.08f, "#FFFFFF", 255);
+
+            c.save();
+            c.rotate((now / 12) % 360, x, y);
+            for (int i = 0; i < 4; i++) {
+                box(c, x - r * 0.05f, y - r * 1.45f, x + r * 0.05f, y - r * 1.1f, 2, "#35E6FF");
+                c.rotate(90, x, y);
+            }
+            c.restore();
+        }
+
+        // Your photo, with robot eyes and a scanning line
+        private void photoScene(Canvas c, float w, float h, long now,
+                                Bitmap picture, SharedPreferences prefs) {
+            float scale = Math.max(w / picture.getWidth(), h / picture.getHeight());
+            float left = (w - picture.getWidth() * scale) / 2;
+            float top = (h - picture.getHeight() * scale) / 2;
+            paint.setColor(Color.WHITE);
+            c.drawBitmap(picture, null, new RectF(left, top,
+                    left + picture.getWidth() * scale,
+                    top + picture.getHeight() * scale), paint);
+
+            float x = left + prefs.getFloat("eyeX", 0) * scale;
+            float y = top + prefs.getFloat("eyeY", 0) * scale;
+            float d = prefs.getFloat("eyeD", 0) * scale;
+            robotEye(c, x - d / 2, y, d * 0.24f, now);
+            robotEye(c, x + d / 2, y, d * 0.24f, now);
+
+            float move = (float) (Math.sin(now / 700.0) + 1) / 2;   // 0 to 1
+            float line = y - d + move * d * 2.6f;
+            box(c, x - d * 1.3f, line - 10, x + d * 1.3f, line + 10, 10, "#4435E6FF");
+            box(c, x - d * 1.3f, line - 2, x + d * 1.3f, line + 2, 2, "#35E6FF");
+
+            paint.setTextSize(w / 22f);
+            paint.setTextAlign(Paint.Align.CENTER);
+            paint.setColor(Color.parseColor("#35E6FF"));
+            c.drawText("SCANNING... donut4u protected", w / 2, h * 0.88f, paint);
+        }
+
         private void draw() {
             handler.removeCallbacks(frame);
             SurfaceHolder holder = getSurfaceHolder();
@@ -224,7 +294,15 @@ public class RobotWallpaper extends WallpaperService {
             float bob = (float) Math.sin(now / 600.0) * 5;
             boolean blink = now % 3500 < 180;
 
-            int theme = getSharedPreferences("guard", MODE_PRIVATE).getInt("theme", 0);
+            SharedPreferences prefs = getSharedPreferences("guard", MODE_PRIVATE);
+            int theme = prefs.getInt("theme", 0);
+            Bitmap picture = theme == 6 ? myPhoto() : null;
+            if (picture != null) {
+                photoScene(c, w, h, now, picture, prefs);
+                holder.unlockCanvasAndPost(c);
+                if (visible) handler.postDelayed(frame, 80);
+                return;
+            }
             theme = Math.max(0, Math.min(theme, SKY.length - 1));
             String accent = ACCENT[theme];
             String soft = "#88" + accent.substring(1);
