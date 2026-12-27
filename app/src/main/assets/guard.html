@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  body{margin:0;min-height:100vh;background:#0b1020;color:#e8f0ff;font-family:sans-serif;
+       display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center}
+  svg{width:70vw;max-height:38vh}
+  .glow{fill:#35e6ff}
+  video{width:100px;height:130px;object-fit:cover;border-radius:14px;transform:scaleX(-1)}
+  #msg{font-size:20px;font-weight:bold;padding:0 16px;min-height:52px}
+  input,button{font-size:18px;padding:10px;border-radius:20px;border:0;text-align:center}
+  input{width:140px}
+  button{background:#35e6ff;color:#0b1020;font-weight:bold}
+  body.alarm{animation:flash .3s steps(1) infinite}
+  body.alarm .glow{fill:#ff2b2b}
+  @keyframes flash{50%{background:#8b0000}}
+</style>
+</head>
+<body>
+<svg viewBox="0 0 200 180">
+  <line x1="100" y1="40" x2="100" y2="15" stroke="#9fb0d0" stroke-width="6"/>
+  <circle cx="100" cy="14" r="9" class="glow"/>
+  <rect x="25" y="40" width="150" height="130" rx="28" fill="#5b6b8c"/>
+  <rect x="40" y="58" width="120" height="96" rx="18" fill="#141c33"/>
+  <circle cx="72" cy="92" r="18" class="glow"/>
+  <circle cx="128" cy="92" r="18" class="glow"/>
+  <rect x="70" y="128" width="60" height="12" rx="6" class="glow"/>
+</svg>
+<video id="cam" autoplay muted playsinline></video>
+<div id="msg">Waking up robot...</div>
+<div id="pinArea">
+  <input id="pin" type="password" inputmode="numeric" placeholder="Backup PIN">
+  <button id="ok">OK</button>
+</div>
+
+<script src="face-api.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const TEACH = location.search.includes('teach');
+const KEY = 'donut4u-face';
+const WORDS = "Who are you? You're not donut4u!";
+const MATCH = 0.5;          // lower = more strict
+const NO_FACE_MS = 8000;    // alarm if the camera sees nobody this long
+
+let owner = [], done = false, alarmOn = false, ctx, osc, lfo, talker;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const msg = t => $('msg').textContent = t;
+
+function startAlarm(){
+  if(alarmOn || done) return;
+  alarmOn = true;
+  App.loud();
+  document.body.classList.add('alarm');
+  msg(WORDS);
+  ctx = ctx || new AudioContext();
+  ctx.resume();
+  osc = ctx.createOscillator(); lfo = ctx.createOscillator();
+  const depth = ctx.createGain(), vol = ctx.createGain();
+  osc.type = 'sawtooth'; osc.frequency.value = 1100;
+  lfo.frequency.value = 5; depth.gain.value = 500; vol.gain.value = 0.15;
+  lfo.connect(depth); depth.connect(osc.frequency);
+  osc.connect(vol); vol.connect(ctx.destination);
+  osc.start(); lfo.start();
+  App.say(WORDS);
+  talker = setInterval(() => { App.loud(); App.say(WORDS); }, 4000);
+}
+
+function welcome(){
+  done = true;
+  clearInterval(talker);
+  if(alarmOn){ osc.stop(); lfo.stop(); }
+  document.body.classList.remove('alarm');
+  msg('Welcome back, donut4u.');
+  App.say('Welcome back, donut4u.');
+  setTimeout(() => App.close(), 1500);
+}
+
+$('ok').onclick = () => {
+  if(App.checkPin($('pin').value)) welcome();
+  else { $('pin').value = ''; msg('Wrong PIN!'); }
+};
+
+const look = () => faceapi
+  .detectAllFaces($('cam'), new faceapi.TinyFaceDetectorOptions({inputSize:320, scoreThreshold:0.5}))
+  .withFaceLandmarks()
+  .withFaceDescriptors();
+
+async function teach(){
+  const samples = [];
+  for(let tries = 0; samples.length < 8 && tries < 40; tries++){
+    msg('Look at the camera. Move your head a little. ' + samples.length + '/8');
+    const faces = await look();
+    if(faces.length === 1) samples.push(Array.from(faces[0].descriptor));
+    await sleep(600);
+  }
+  if(samples.length < 8){
+    msg('I could not see you well. Go back, use more light and try again.');
+    return;
+  }
+  localStorage.setItem(KEY, JSON.stringify(samples));
+  App.taught();
+  msg('I know you now, donut4u!');
+  App.say('I know you now, donut4u.');
+  setTimeout(() => App.close(), 2500);
+}
+
+async function watch(){
+  let strangers = 0, seen = 0, lastFace = Date.now();
+  msg('Show me your face');
+  while(!done){
+    const faces = await look();
+    if(done) return;
+    if(faces.length) lastFace = Date.now();
+    const mine = faces.some(f =>
+      owner.some(s => faceapi.euclideanDistance(s, f.descriptor) < MATCH));
+    if(mine){
+      strangers = 0;
+      if(++seen >= 2) return welcome();
+    } else if(faces.length){
+      seen = 0;
+      if(++strangers >= 3) startAlarm();
+    } else if(Date.now() - lastFace > NO_FACE_MS){
+      startAlarm();
+    }
+    await sleep(300);
+  }
+}
+
+async function start(){
+  if(TEACH) $('pinArea').hidden = true;
+  try {
+    await faceapi.nets.tinyFaceDetector.loadFromUri('/model');
+    await faceapi.nets.faceLandmark68Net.loadFromUri('/model');
+    await faceapi.nets.faceRecognitionNet.loadFromUri('/model');
+    $('cam').srcObject = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});
+    await $('cam').play();
+    owner = JSON.parse(localStorage.getItem(KEY)) || [];
+    if(TEACH) await teach();
+    else if(owner.length) await watch();
+    else msg('No face saved. Type your PIN.');
+  } catch(e){
+    msg('Camera problem: ' + e.message + (TEACH ? '' : '. Type your PIN.'));
+  }
+}
+start();
+</script>
+</body>
+</html>
