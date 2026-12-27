@@ -56,6 +56,7 @@ public class MainActivity extends Activity {
         button("3. Teach my face", this::teach);
         button("4. Start guard", this::startGuard);
         button("5. Set robot wallpaper", this::setWallpaper);
+        button("Choose wallpaper style", this::chooseStyle);
         button("Stop guard", this::stopGuard);
 
         ScrollView scroll = new ScrollView(this);
@@ -133,6 +134,19 @@ public class MainActivity extends Activity {
         prefs.edit().putBoolean("on", false).apply();
         stopService(new Intent(this, GuardService.class));
         toast("Guard is OFF.");
+    }
+
+    private void chooseStyle() {
+        String[] names = {"Sunset City", "Deep Space", "Matrix",
+                "Ocean", "Love", "Forest Night"};
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Choose wallpaper style")
+                .setSingleChoiceItems(names, prefs.getInt("theme", 0), (dialog, which) -> {
+                    prefs.edit().putInt("theme", which).apply();
+                    dialog.dismiss();
+                    toast(names[which] + " selected.");
+                })
+                .show();
     }
 
     private void setWallpaper() {
