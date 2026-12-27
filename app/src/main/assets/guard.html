@@ -74,7 +74,7 @@ function welcome(){
   document.body.classList.remove('alarm');
   msg('Welcome back, donut4u.');
   App.say('Welcome back, donut4u.');
-  setTimeout(() => App.close(), 1500);
+  setTimeout(() => App.close(), 500);
 }
 
 $('ok').onclick = () => {
@@ -83,7 +83,7 @@ $('ok').onclick = () => {
 };
 
 const look = () => faceapi
-  .detectAllFaces($('cam'), new faceapi.TinyFaceDetectorOptions({inputSize:320, scoreThreshold:0.5}))
+  .detectAllFaces($('cam'), new faceapi.TinyFaceDetectorOptions({inputSize:224, scoreThreshold:0.5}))
   .withFaceLandmarks()
   .withFaceDescriptors();
 
@@ -107,7 +107,7 @@ async function teach(){
 }
 
 async function watch(){
-  let strangers = 0, seen = 0, lastFace = Date.now();
+  let strangers = 0, lastFace = Date.now();
   msg('Show me your face');
   while(!done){
     const faces = await look();
@@ -117,25 +117,29 @@ async function watch(){
       owner.some(s => faceapi.euclideanDistance(s, f.descriptor) < MATCH));
     if(mine){
       strangers = 0;
-      if(++seen >= 2) return welcome();
+      return welcome();
     } else if(faces.length){
-      seen = 0;
       if(++strangers >= 3) startAlarm();
     } else if(Date.now() - lastFace > NO_FACE_MS){
       startAlarm();
     }
-    await sleep(300);
+    await sleep(100);
   }
 }
 
 async function start(){
   if(TEACH) $('pinArea').hidden = true;
   try {
-    await faceapi.nets.tinyFaceDetector.loadFromUri('/model');
-    await faceapi.nets.faceLandmark68Net.loadFromUri('/model');
-    await faceapi.nets.faceRecognitionNet.loadFromUri('/model');
-    $('cam').srcObject = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});
-    await $('cam').play();
+    // Open the camera first, while the robot brain loads
+    const camera = navigator.mediaDevices
+      .getUserMedia({video:{facingMode:'user', width:{ideal:320}, height:{ideal:240}}})
+      .then(stream => { $('cam').srcObject = stream; return $('cam').play(); });
+    const brain = Promise.all([
+      faceapi.nets.tinyFaceDetector.loadFromUri('/model'),
+      faceapi.nets.faceLandmark68Net.loadFromUri('/model'),
+      faceapi.nets.faceRecognitionNet.loadFromUri('/model')
+    ]);
+    await Promise.all([camera, brain]);
     owner = JSON.parse(localStorage.getItem(KEY)) || [];
     if(TEACH) await teach();
     else if(owner.length) await watch();
