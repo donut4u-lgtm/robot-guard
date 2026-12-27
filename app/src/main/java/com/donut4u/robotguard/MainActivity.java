@@ -7,6 +7,11 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.ImageDecoder;
+import android.graphics.PointF;
+import android.media.FaceDetector;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -20,6 +25,10 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 
 public class MainActivity extends Activity {
     private SharedPreferences prefs;
@@ -138,15 +147,93 @@ public class MainActivity extends Activity {
 
     private void chooseStyle() {
         String[] names = {"Sunset City", "Deep Space", "Matrix",
-                "Ocean", "Love", "Forest Night"};
+                "Ocean", "Love", "Forest Night", "My Photo (robot eyes)"};
         new android.app.AlertDialog.Builder(this)
                 .setTitle("Choose wallpaper style")
                 .setSingleChoiceItems(names, prefs.getInt("theme", 0), (dialog, which) -> {
-                    prefs.edit().putInt("theme", which).apply();
                     dialog.dismiss();
+                    if (which == 6) {
+                        pickPhoto();
+                        return;
+                    }
+                    prefs.edit().putInt("theme", which).apply();
                     toast(names[which] + " selected.");
                 })
                 .show();
+    }
+
+    private void pickPhoto() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("image/*");
+        startActivityForResult(i, 2);
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != 2 || result != RESULT_OK || data == null) return;
+        try {
+            savePhoto(data.getData());
+        } catch (Exception e) {
+            toast("Cannot open that photo. Try another one.");
+        }
+    }
+
+    // Keeps a copy of the photo and remembers where the eyes are
+    private void savePhoto(Uri uri) throws Exception {
+        Bitmap photo = loadPhoto(uri);
+
+        // The face finder needs this color type and an even width
+        Bitmap small = photo.copy(Bitmap.Config.RGB_565, false);
+        if (small.getWidth() % 2 == 1) {
+            small = Bitmap.createBitmap(small, 0, 0, small.getWidth() - 1, small.getHeight());
+        }
+        FaceDetector.Face[] faces = new FaceDetector.Face[1];
+        int found = new FaceDetector(small.getWidth(), small.getHeight(), 1)
+                .findFaces(small, faces);
+        if (found == 0) {
+            toast("No face found. Use a clear photo looking straight ahead.");
+            return;
+        }
+
+        PointF middle = new PointF();
+        faces[0].getMidPoint(middle);
+        try (FileOutputStream out = new FileOutputStream(new File(getFilesDir(), "photo.jpg"))) {
+            photo.compress(Bitmap.CompressFormat.JPEG, 92, out);
+        }
+        prefs.edit()
+                .putFloat("eyeX", middle.x)
+                .putFloat("eyeY", middle.y)
+                .putFloat("eyeD", faces[0].eyesDistance())
+                .putInt("theme", 6)
+                .apply();
+        toast("Photo ready! Now tap Set robot wallpaper.");
+    }
+
+    // Opens the photo upright and not too big
+    private Bitmap loadPhoto(Uri uri) throws Exception {
+        if (Build.VERSION.SDK_INT >= 28) {
+            return ImageDecoder.decodeBitmap(
+                    ImageDecoder.createSource(getContentResolver(), uri),
+                    (decoder, info, source) -> {
+                        decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                        int big = Math.max(info.getSize().getWidth(),
+                                info.getSize().getHeight());
+                        decoder.setTargetSampleSize(Math.max(1, (big + 1599) / 1600));
+                    });
+        }
+        BitmapFactory.Options size = new BitmapFactory.Options();
+        size.inJustDecodeBounds = true;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            BitmapFactory.decodeStream(in, null, size);
+        }
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = Math.max(1,
+                (Math.max(size.outWidth, size.outHeight) + 1599) / 1600);
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            return BitmapFactory.decodeStream(in, null, options);
+        }
     }
 
     private void setWallpaper() {
